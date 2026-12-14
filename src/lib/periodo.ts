@@ -92,7 +92,7 @@ export function secuenciaPeriodos(
 		// avanza, así que el último elemento es el corte más nuevo.
 		const ultimoCorte = cortePeriodos[cortePeriodos.length - 1];
 		const limite = ultimoCorte > actual ? ultimoCorte : actual;
-		const arr = cortePeriodos.filter((p) => p <= limite); // ascendente
+		const arr = [...new Set(cortePeriodos)].filter((p) => p <= limite); // ascendente y sin repetidos: dos sueldos en un mismo período no duplican el eje
 		if (vista === 'ult12') return arr.slice(-12);
 		if (vista === 'anio') return arr.filter((p) => p.startsWith(anio));
 		const desde = primerDato ?? arr[0] ?? actual;
@@ -169,6 +169,24 @@ export async function cargarCortes(): Promise<{ fecha: string; periodo: string }
 		"SELECT fecha, periodo FROM ingreso WHERE perfil_id=1 AND categoria='Ingreso Principal' AND tipo='Sueldo' AND periodo IS NOT NULL ORDER BY fecha"
 	)) as any[];
 	return sueldos.map((s) => ({ fecha: s.fecha, periodo: s.periodo }));
+}
+
+// Períodos con más de un Ingreso Principal Regular (tipo='Sueldo'): es el único que
+// abre cortes (Extraordinario, Secundarios y Otros no cuentan). Dos en un mismo
+// período suelen ser una mala carga (ej. un reintegro cargado como sueldo). Recibe
+// los cortes ya cargados (cargarCortes), no hace query propia. Solo para modo sueldo.
+export function periodosConSueldoDuplicado(
+	cortes: { fecha: string; periodo: string }[]
+): { periodo: string; fechas: string[] }[] {
+	const porPeriodo = new Map<string, string[]>();
+	for (const c of cortes) {
+		const l = porPeriodo.get(c.periodo);
+		if (l) l.push(c.fecha); else porPeriodo.set(c.periodo, [c.fecha]);
+	}
+	return [...porPeriodo.entries()]
+		.filter(([, f]) => f.length > 1)
+		.map(([periodo, fechas]) => ({ periodo, fechas }))
+		.sort((a, b) => a.periodo.localeCompare(b.periodo));
 }
 
 // Devuelve la función que asigna una fecha de gasto a su período, según el modo.

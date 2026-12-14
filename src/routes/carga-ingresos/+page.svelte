@@ -1,15 +1,16 @@
 <script lang="ts">
 	import { query, queryBatch } from '$lib/db/client';
-	import { fmtFecha, hoyISO, parseNum, formatNum, calc, pesos as peso, montoAGuardar } from '$lib/format';
+	import { fmtFecha, mesCorto, hoyISO, parseNum, formatNum, calc, pesos as peso, montoAGuardar } from '$lib/format';
 	import Guia from '$lib/Guia.svelte';
 	import TabsCorrRec from '$lib/TabsCorrRec.svelte';
 	import Calculadora from '$lib/Calculadora.svelte';
 	import CalcIcon from '$lib/CalcIcon.svelte';
-	import { periodoRegla } from '$lib/periodo';
+	import { periodoRegla, cargarModo, cargarCortes, periodosConSueldoDuplicado } from '$lib/periodo';
 	import { Toast } from '$lib/toast.svelte';
 
 	let calcAbierto = $state(false);
 	let ingresos = $state<any[]>([]);
+	let avisoDup = $state<{ periodo: string; fechas: string[] }[]>([]); // períodos con 2+ Principal Regular (solo modo sueldo)
 	const toast = new Toast();
 
 	// Filtros de la lista
@@ -56,6 +57,16 @@
 		// Sin filtro de fechas, limito a los últimos 40. Con filtro activo, muestro el rango completo.
 		if (!filtroDesde && !filtroHasta) sql += ' LIMIT 40';
 		ingresos = (await query(sql, params)) as any[];
+		await cargarAviso();
+	}
+
+	// Aviso de más de un Ingreso Principal Regular en el mismo período (solo modo sueldo).
+	async function cargarAviso() {
+		try {
+			avisoDup = (await cargarModo()) === 'sueldo' ? periodosConSueldoDuplicado(await cargarCortes()) : [];
+		} catch {
+			avisoDup = [];
+		}
 	}
 
 	// Reactividad: al cambiar cualquier filtro, recargo la lista.
@@ -185,6 +196,10 @@
 	<TabsCorrRec activo="corriente" corriente="/carga-ingresos" recurrente="/ingresos-fijos" />
 </div>
 
+{#each avisoDup as a (a.periodo)}
+	<p class="aviso-dup" role="status">⚠ {a.fechas.length} ingresos principales regulares en {mesCorto(a.periodo)} ({a.fechas.map(fmtFecha).join(', ')}). Revisá que todos sean sueldo; si alguno no lo es, pasalo a Extraordinario.</p>
+{/each}
+
 <details class="form-panel" bind:open={formAbierto}>
 	<summary>{editandoId ? '✏ Editar ingreso' : '➕ Cargar ingreso'}</summary>
 <div class="form">
@@ -277,6 +292,7 @@
 	.calc-btn:hover { color: var(--accent); border-color: var(--accent); }
 	input, select { padding: 6px; font-size: 0.95rem; }
 	.hint { font-size: 0.78rem; color: var(--text-dim); margin: 0; line-height: 1.35; }
+	.aviso-dup { font-size: 0.85rem; color: var(--warn); background: rgba(251, 191, 36, 0.1); padding: 6px 10px; border-radius: 6px; margin: 0 0 10px; line-height: 1.35; }
 	.editando { font-size: 0.85rem; color: var(--warn); background: rgba(251, 191, 36, 0.1); padding: 6px 10px; border-radius: 6px; margin: 0; }
 	/* .form-panel vive ahora en +layout.svelte (global, Brief H / A3). */
 
