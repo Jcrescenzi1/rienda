@@ -108,10 +108,10 @@ export async function cargarNotificaciones(): Promise<Notificaciones> {
 	)) as any[];
 
 	// Ingresos fijos: el SUELDO (Ingreso Principal Regular) en modo sueldo evalúa su
-	// disparabilidad contra periodoRegla(hoy) — la regla del 20 — para romper el
+	// disparabilidad contra periodoRegla(hoy) — la regla del 15 — para romper el
 	// deadlock (registrado el sueldo del período, no reaparece porque el período no
 	// avanza hasta disparar el sueldo). Del 5 al 19 mapea al mes actual (registrado →
-	// no disparable); a partir del 20 mapea al mes siguiente (no registrado → disparable,
+	// no disparable); a partir del 15 mapea al mes siguiente (no registrado → disparable,
 	// abre el período nuevo). El resto de los recurrentes: contra el período activo.
 	const modo = await cargarModo();
 	const isCand = (await query(

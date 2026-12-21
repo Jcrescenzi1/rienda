@@ -27,6 +27,7 @@ import { query, queryBatch } from './client';
 import { parseNum, formatNum, fechaISO } from '../format';
 import { invalidarFotosDesde, marcarFotosPendientesDesde, diagnosticoLiquidez } from '../cartera';
 import { avisoSimboloMoneda } from './escala';
+import { periodoRegla } from '../periodo';
 
 export type ResultadoImport = { filas: number; creados: string[]; omitidas: number };
 
@@ -244,11 +245,7 @@ export async function prepararIngresosFilas(filas: Fila[]): Promise<{ diagnostic
 		if (f['periodo']?.trim() && !periodo) errores.push(`Línea ${n}: período inválido "${f['periodo']}" (usar AAAA-MM).`);
 
 		if (fecha && !periodo) {
-			// Regla estándar: Ingreso Principal cobrado el día >= 20 pertenece al mes siguiente
-			const [y, m, d] = fecha.split('-').map(Number);
-			const delta = cat === 'Ingreso Principal' && d >= 20 ? 1 : 0;
-			const fp = new Date(y, m - 1 + delta, 1);
-			periodo = fp.getFullYear() + '-' + String(fp.getMonth() + 1).padStart(2, '0');
+			periodo = periodoRegla(fecha, cat ?? '');
 		}
 
 		if (fecha && Number.isFinite(monto) && monto > 0 && cat && tipo !== undefined) {

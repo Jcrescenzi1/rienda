@@ -33,7 +33,7 @@
 	// ver montoAGuardar (Brief H / B1): el prefill ahora se redondea a 0 decimales.
 	let dMontoOriginal = $state<number | null>(null);
 	let dFecha = $state('');
-	// Período del disparo: se recomienda con la regla del veinte sobre la fecha de
+	// Período del disparo: se recomienda con la regla del quince sobre la fecha de
 	// cobro, pero es editable (la decisión final es del usuario). dPeriodoTocado
 	// evita pisar una edición manual al cambiar la fecha.
 	let dPeriodo = $state('');
@@ -111,10 +111,10 @@
 		const r: Record<number, boolean> = {};
 		for (const x of reg) r[x.ingreso_fijo_id] = true;
 		// El SUELDO (Ingreso Principal Regular) en modo sueldo evalúa su "Registrado"
-		// contra periodoRegla(hoy) — la regla del 20 — no contra el mes seleccionado:
+		// contra periodoRegla(hoy) — la regla del 15 — no contra el mes seleccionado:
 		// rompe el deadlock (registrado el sueldo del período, el período no avanza hasta
 		// disparar el siguiente sueldo). Del 5 al 19 mapea al mes actual (registrado); a
-		// partir del 20 mapea al mes siguiente (no registrado → disparable).
+		// partir del 15 mapea al mes siguiente (no registrado → disparable).
 		if (modo === 'sueldo') {
 			const perSueldo = periodoRegla(hoyISO(), 'Ingreso Principal');
 			const sueldos = fijos.filter((s: any) => s.categoria === 'Ingreso Principal' && s.tipo === 'Sueldo');
@@ -203,7 +203,7 @@
 		dMonto = formatNum(s.monto, 0);
 		dMontoOriginal = s.monto;
 		// El sueldo (Ingreso Principal Regular) en modo sueldo arranca con fecha HOY, así
-		// la regla del 20 recomienda el período correcto (el que abre el corte nuevo). El
+		// la regla del 15 recomienda el período correcto (el que abre el corte nuevo). El
 		// resto arranca con la fecha de cobro por defecto del mes seleccionado.
 		const esSueldo = modo === 'sueldo' && s.categoria === 'Ingreso Principal' && s.tipo === 'Sueldo';
 		dFecha = esSueldo ? hoyISO() : fechaCobroDefault(periodo);
@@ -211,7 +211,7 @@
 		dPeriodo = periodoRegla(dFecha, s.categoria);
 		toast.limpiar();
 	}
-	// Al cambiar la fecha de cobro, re-sugiere el período por la regla del veinte,
+	// Al cambiar la fecha de cobro, re-sugiere el período por la regla del quince,
 	// salvo que el usuario ya lo haya editado a mano.
 	function onDFechaChange(s: any) {
 		if (!dPeriodoTocado) dPeriodo = periodoRegla(dFecha, s.categoria);
@@ -223,7 +223,7 @@
 		if (!dPeriodo) return toast.error('Falta el período');
 		try {
 			// El ingreso hereda categoria y tipo del fijo. El periodo es UNA sola
-			// fuente (dPeriodo, recomendado por la regla del veinte y editable): lo
+			// fuente (dPeriodo, recomendado por la regla del quince y editable): lo
 			// comparten el ingreso y su registro -> nunca quedan desalineados. Todo en
 			// un batch atomico: si el registro choca con UNIQUE (re-disparo del mismo
 			// periodo), se revierte el ingreso y no queda huerfano.
@@ -344,7 +344,7 @@
 						<span class="draft">
 							<input type="text" inputmode="decimal" use:soloNum bind:value={dMonto} class="mini" title="Monto" />
 							<input type="date" bind:value={dFecha} onchange={() => onDFechaChange(s)} class="mini" title="Fecha de cobro" />
-							<input type="month" bind:value={dPeriodo} onchange={() => (dPeriodoTocado = true)} class="mini" title="Período (sugerido por la regla del veinte, editable)" />
+							<input type="month" bind:value={dPeriodo} onchange={() => (dPeriodoTocado = true)} class="mini" title="Período (sugerido por la regla del quince, editable)" />
 							<button class="btn btn-primary" onclick={() => confirmarRegistro(s)}>Confirmar</button>
 							<button class="btn btn-secondary" onclick={() => (registrando = null)}>Cancelar</button>
 						</span>

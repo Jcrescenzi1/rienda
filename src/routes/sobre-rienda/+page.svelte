@@ -46,7 +46,7 @@
 				<li><strong>Calendario</strong>: el período es el mes del 1 al último día. Simple y predecible.</li>
 				<li><strong>Sueldo</strong>: el período lo abre el día que cobrás tu ingreso principal. Cada cobro marca un "corte"; un gasto cae en el corte cuya fecha es la última anterior o igual a la del gasto. Por eso un gasto puede aparecer en "otro mes": si cobrás el 28, lo que gastes después arranca el período siguiente.</li>
 			</ul>
-			<p><strong>Regla del veinte</strong>: al cargar el ingreso principal, si lo cobrás del día 20 en adelante, Rienda te sugiere imputarlo al mes siguiente (es plata para ese mes). Es solo una sugerencia editable.</p>
+			<p><strong>Regla del quince</strong>: al cargar el ingreso principal, si lo cobrás del día 15 en adelante, Rienda te sugiere imputarlo al mes siguiente (es plata para ese mes). Es solo una sugerencia editable.</p>
 		</div>
 	{/if}
 </section>

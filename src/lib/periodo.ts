@@ -83,7 +83,7 @@ export function secuenciaPeriodos(
 	const anio = /^\d{4}$/.test(opts.anio) ? opts.anio : actual.slice(0, 4); // fallback si viene vacío
 	if (modo === 'sueldo' && cortePeriodos.length) {
 		// Límite superior real = el último corte conocido, NO el mes calendario
-		// crudo: la regla del veinte puede abrir un período por delante del
+		// crudo: la regla del quince puede abrir un período por delante del
 		// calendario (ej. sueldo cobrado el 25/07 abre el período 2026-08), y
 		// filtrar por `actual` (mesActual()) lo descartaba del eje hasta que el
 		// calendario alcanzaba ese mes — el sueldo recién cargado "desaparecía"
@@ -126,14 +126,16 @@ export function addMonths(ym: string, delta: number): string {
 	return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
 }
 
-// Regla del veinte: período sugerido de un ingreso según su fecha de cobro.
-// Ingreso Principal cobrado el día >= 20 abre el período del mes SIGUIENTE; el
+// Regla del quince: período sugerido de un ingreso según su fecha de cobro.
+// Ingreso Principal cobrado el día >= 15 abre el período del mes SIGUIENTE; el
 // resto (y Secundarios/Otros) caen en el mes de la fecha. Parsea el string
 // directo (sin new Date sobre el ISO) para no correr el día por UTC-3.
+const DIA_CORTE = 15;
+
 export function periodoRegla(fecha: string, categoria: string): string {
 	const [y, m, d] = fecha.split('-').map(Number);
 	const base = `${y}-${String(m).padStart(2, '0')}`;
-	return categoria === 'Ingreso Principal' && d >= 20 ? addMonths(base, 1) : base;
+	return categoria === 'Ingreso Principal' && d >= DIA_CORTE ? addMonths(base, 1) : base;
 }
 
 // Período activo de Cuenta Corriente, leído de su sessionStorage (misma clave que
