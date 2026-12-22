@@ -280,7 +280,7 @@
 	{#if ingresos.length === 0}<p class="vacio">No hay ingresos para los filtros seleccionados.</p>{/if}
 </div>
 
-<Calculadora abierto={calcAbierto} onConfirm={(v) => { monto = v; calcAbierto = false; }} onCerrar={() => (calcAbierto = false)} />
+<Calculadora abierto={calcAbierto} inicial={monto} onConfirm={(v) => { monto = v; calcAbierto = false; }} onCerrar={() => (calcAbierto = false)} />
 
 <style>
 	:global(body) { max-width: 820px; margin: 0 auto; padding: 16px; }

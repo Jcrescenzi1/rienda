@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { evalMonto } from '$lib/format';
 
 	// Calculadora opt-in para los campos de monto (mobile no ofrece signos matemáticos).
@@ -6,15 +7,22 @@
 	// se arma la expresión → '=' resuelve y muestra el resultado → '✓' vuelca al campo.
 	// Parser: evalMonto (shunting-yard, NUNCA eval). La expresión se guarda en ASCII
 	// (+ - * /) para evaluar; se muestra con símbolos lindos (+ − × ÷).
-	let { abierto = false, onConfirm, onCerrar }:
-		{ abierto?: boolean; onConfirm: (valor: string) => void; onCerrar: () => void } = $props();
+	let { abierto = false, inicial = '', onConfirm, onCerrar }:
+		{ abierto?: boolean; inicial?: string; onConfirm: (valor: string) => void; onCerrar: () => void } = $props();
 
 	let expr = $state('');
 	let resultado = $state<number | null>(null);
 	let resuelto = $state(false);
 
-	// Reset al abrir (no re-monta el form de atrás).
-	$effect(() => { if (abierto) { expr = ''; resultado = null; resuelto = false; } });
+	// Reset al abrir (no re-monta el form de atrás). Si el campo ya tenía un monto, arranca
+	// con ese valor como expresión (sin puntos de miles) para operar sobre él.
+	$effect(() => {
+		if (abierto) {
+			const ini = untrack(() => (inicial ?? '').replace(/\./g, '').trim());
+			expr = ini && evalMonto(ini) != null ? ini : '';
+			resultado = null; resuelto = false;
+		}
+	});
 
 	const fmtNum = (n: number) => String(n).replace('.', ',');
 	const pretty = (e: string) =>
