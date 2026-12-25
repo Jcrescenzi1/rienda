@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { query } from '$lib/db/client';
+	import { query, queryBatch } from '$lib/db/client';
 	import { cargarModo, type ModoPeriodo } from '$lib/periodo';
 	import Guia from '$lib/Guia.svelte';
 
@@ -15,14 +15,27 @@
 	// Modo de período
 	let modo = $state<ModoPeriodo>('sueldo');
 
-	// Acordeón: una sección abierta a la vez. Arranca con la primera.
-	let abierta = $state<string>('tarjetas');
+	// Acordeón: una sección abierta a la vez. Arranca todo colapsado.
+	let abierta = $state<string>('');
 	function toggle(s: string) { abierta = abierta === s ? '' : s; }
 
 	// Filtros del diccionario
 	let filtroCat = $state('');   // '' = Todas (incluye huérfanos)
 	let buscador = $state('');
-	let editDetalle = $state<string | null>(null);
+	// Edición de fila del diccionario (detalle + categoría + subcategoría)
+	let editRow = $state<string | null>(null);
+	let eNombre = $state('');
+	let eCat = $state('keep');   // 'keep' = sin cambios, o id de categoría
+	let eSub = $state('keep');   // 'keep' = sin cambios, '' = sin asignar, o id de subcategoría
+	let eVerTodas = $state(false);
+	let catRef = $state<number | null>(null);          // categoría que filtra el desplegable de subcategorías
+	let subsUsadas = $state<Set<number>>(new Set());   // subcategorías usadas en gastos de catRef
+	// Fusión de detalles
+	let fusAbierta = $state(false);
+	let fOrigen = $state('');
+	let fDestino = $state('');
+	let fConfirm = $state('');
+	let fPrev = $state<any>(null);
 
 	// Alta de categoría
 	let nuevaCat = $state('');
@@ -78,20 +91,27 @@
 		// agrupa: un detalle puede aparecer bajo varias categorías). Los detalles
 		// mapeados sin gasto asociado (huérfanos) entran solo en "Todas".
 		const dg = (await query(
-			"SELECT DISTINCT detalle, categoria_id FROM gasto WHERE perfil_id=1 AND detalle IS NOT NULL AND detalle <> ''"
+			"SELECT detalle, categoria_id, COUNT(*) AS n FROM gasto WHERE perfil_id=1 AND detalle IS NOT NULL AND detalle <> '' GROUP BY detalle, categoria_id"
 		)) as any[];
 		const mp = (await query('SELECT detalle, subcategoria_id FROM mapeo_detalle WHERE perfil_id=1')) as any[];
-		const by = new Map<string, { detalle: string; subcategoria_id: number | null; cats: Set<number> }>();
+		const susN = new Map<string, number>(
+			((await query("SELECT detalle, COUNT(*) AS n FROM suscripcion WHERE perfil_id=1 AND detalle IS NOT NULL GROUP BY detalle")) as any[]).map((r): [string, number] => [r.detalle, r.n])
+		);
+		const by = new Map<string, { detalle: string; subcategoria_id: number | null; cats: Set<number>; catsN: Record<number, number> }>();
 		for (const r of dg) {
-			if (!by.has(r.detalle)) by.set(r.detalle, { detalle: r.detalle, subcategoria_id: null, cats: new Set() });
+			if (!by.has(r.detalle)) by.set(r.detalle, { detalle: r.detalle, subcategoria_id: null, cats: new Set(), catsN: {} });
 			by.get(r.detalle)!.cats.add(r.categoria_id);
+			by.get(r.detalle)!.catsN[r.categoria_id] = r.n;
 		}
 		for (const r of mp) {
-			if (!by.has(r.detalle)) by.set(r.detalle, { detalle: r.detalle, subcategoria_id: null, cats: new Set() });
+			if (!by.has(r.detalle)) by.set(r.detalle, { detalle: r.detalle, subcategoria_id: null, cats: new Set(), catsN: {} });
 			by.get(r.detalle)!.subcategoria_id = r.subcategoria_id;
 		}
 		dicc = [...by.values()]
-			.map((d) => ({ detalle: d.detalle, subcategoria_id: d.subcategoria_id, cats: [...d.cats] }))
+			.map((d) => ({
+				detalle: d.detalle, subcategoria_id: d.subcategoria_id, cats: [...d.cats], catsN: d.catsN,
+				usos: Object.values(d.catsN).reduce((t, n) => t + n, 0) + (susN.get(d.detalle) ?? 0)
+			}))
 			.sort((a, b) => a.detalle.localeCompare(b.detalle, 'es', { sensitivity: 'base' }));
 
 		cargando = false;
@@ -115,7 +135,7 @@
 		return subcategorias.find((s) => s.id === id)?.nombre ?? '?';
 	}
 
-	function flash(t: string, isErr = false) { msg = t; msgErr = isErr; setTimeout(() => (msg = ''), 3000); }
+	function flash(t: string, isErr = false, ms = 3000) { msg = t; msgErr = isErr; setTimeout(() => (msg = ''), ms); }
 	function esUnique(e: any) { return e?.message?.includes('UNIQUE'); }
 	// Error técnico: nunca el mensaje crudo en pantalla (Brief H / B3) — detalle a consola.
 	function flashError(e: any) { console.error(e); flash('Ocurrió un error. Contactá al administrador.', true); }
@@ -194,22 +214,156 @@
 		catch(e:any){ flashError(e); }
 	}
 
-	// ===== Diccionario: asignar subcategoría a un detalle =====
-	async function asignarDetalle(detalle: string, valor: string) {
-		const scid = valor === '' ? null : Number(valor);
+	// ===== Diccionario: edición de fila y fusión =====
+	// Comparación de nombres de detalle: sin mayúsculas, tildes ni espacios sobrantes.
+	const normDet = (t: string) => t.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+	const catNombre = (id: number) => categorias.find((c) => c.id === id)?.nombre ?? '?';
+	const fmtMonto = (n: number) => Math.round(n).toLocaleString('es-AR');
+
+	function textoCats(d: any): string {
+		if (!d.cats.length) return '—';
+		if (d.cats.length === 1) return catNombre(d.cats[0]);
+		return 'varias';
+	}
+	function detalleCats(d: any): string {
+		return d.cats.map((c: number) => `${catNombre(c)} (${d.catsN?.[c] ?? 0})`).join(', ');
+	}
+
+	async function cargarSubsUsadas(cid: number | null) {
+		catRef = cid;
+		if (cid == null) { subsUsadas = new Set(); return; }
+		const r = (await query(
+			`SELECT DISTINCT COALESCE(g.subcategoria_id, m.subcategoria_id) AS scid
+			 FROM gasto g LEFT JOIN mapeo_detalle m ON m.perfil_id = g.perfil_id AND m.detalle = g.detalle
+			 WHERE g.perfil_id=1 AND g.categoria_id=?`, [cid])) as any[];
+		subsUsadas = new Set(r.map((x) => x.scid).filter((x) => x != null));
+	}
+	let subsOpciones = $derived(eVerTodas || catRef == null ? subcategorias : subcategorias.filter((s) => subsUsadas.has(s.id)));
+
+	async function abrirEdicion(d: any) {
+		editRow = d.detalle; eNombre = d.detalle; eCat = 'keep'; eSub = 'keep'; eVerTodas = false;
+		await cargarSubsUsadas(d.cats.length === 1 ? d.cats[0] : null);
+	}
+	async function onCambioCat() {
+		eSub = 'keep';
+		await cargarSubsUsadas(eCat === 'keep' ? null : Number(eCat));
+	}
+
+	async function guardarFila(d: any) {
+		const viejo: string = d.detalle;
+		const nuevo = eNombre.trim();
+		if (!nuevo) { flash('El detalle no puede quedar vacío.', true); return; }
+		const renombra = nuevo !== viejo;
+		const cambiaCat = eCat !== 'keep';
+		const cambiaSub = eSub !== 'keep';
+		if (!renombra && !cambiaCat && !cambiaSub) { editRow = null; return; }
 		try {
-			if (scid == null) {
-				await query('DELETE FROM mapeo_detalle WHERE perfil_id=1 AND detalle=?', [detalle]);
-			} else {
-				const ex = (await query('SELECT id FROM mapeo_detalle WHERE perfil_id=1 AND detalle=?', [detalle])) as any[];
-				if (ex.length) {
-					await query('UPDATE mapeo_detalle SET subcategoria_id=? WHERE perfil_id=1 AND detalle=?', [scid, detalle]);
-				} else {
-					await query('INSERT INTO mapeo_detalle (perfil_id, detalle, subcategoria_id) VALUES (1, ?, ?)', [detalle, scid]);
+			if (renombra) {
+				const ex = (await query(
+					`SELECT detalle FROM gasto WHERE perfil_id=1 AND detalle IS NOT NULL
+					 UNION SELECT detalle FROM mapeo_detalle WHERE perfil_id=1
+					 UNION SELECT detalle FROM suscripcion WHERE perfil_id=1 AND detalle IS NOT NULL`)) as any[];
+				if (ex.some((r) => r.detalle !== viejo && normDet(r.detalle) === normDet(nuevo))) {
+					flash(`"${nuevo}" ya existe. Elegí otro nombre (para unirlos usá Fusionar).`, true);
+					return;
 				}
 			}
+			const g = (await query(
+				'SELECT categoria_id, moneda, COUNT(*) AS n, SUM(monto) AS s FROM gasto WHERE perfil_id=1 AND detalle=? GROUP BY categoria_id, moneda', [viejo])) as any[];
+			const nG = g.reduce((t, r) => t + r.n, 0);
+			const nS = Number(((await query('SELECT COUNT(*) AS n FROM suscripcion WHERE perfil_id=1 AND detalle=?', [viejo])) as any[])[0]?.n ?? 0);
+			const totales = ['ARS', 'USD'].map((m) => {
+				const t = g.filter((r) => r.moneda === m).reduce((a, r) => a + r.s, 0);
+				return t > 0 ? `${m === 'USD' ? 'USD ' : '$'}${fmtMonto(t)}` : '';
+			}).filter(Boolean).join(' + ');
+
+			const lineas: string[] = [];
+			if (renombra) lineas.push(`Renombrar "${viejo}" a "${nuevo}": ${nG} gasto(s) y ${nS} gasto(s) fijo(s).`);
+			if (cambiaCat) {
+				lineas.push(`Categoría: ${detalleCats(d) || '—'} → ${catNombre(Number(eCat))}.`);
+				lineas.push(`Se mueven ${nG} gasto(s)${totales ? ' por ' + totales : ''} y ${nS} fijo(s) en todo el historial.`);
+			}
+			if (cambiaSub) lineas.push(`Subcategoría: ${subNombre(d.subcategoria_id)} → ${eSub === '' ? 'sin asignar' : subNombre(Number(eSub))}.`);
+			lineas.push('', '¿Confirmás?');
+			if (!confirm(lineas.join('\n'))) return;
+
+			const st: { sql: string; bind: unknown[] }[] = [];
+			if (renombra) {
+				st.push({ sql: 'UPDATE gasto SET detalle=? WHERE perfil_id=1 AND detalle=?', bind: [nuevo, viejo] });
+				st.push({ sql: 'UPDATE suscripcion SET detalle=? WHERE perfil_id=1 AND detalle=?', bind: [nuevo, viejo] });
+				st.push({ sql: 'UPDATE mapeo_detalle SET detalle=? WHERE perfil_id=1 AND detalle=?', bind: [nuevo, viejo] });
+			}
+			if (cambiaCat) {
+				st.push({ sql: 'UPDATE gasto SET categoria_id=? WHERE perfil_id=1 AND detalle=?', bind: [Number(eCat), nuevo] });
+				st.push({ sql: 'UPDATE suscripcion SET categoria_id=? WHERE perfil_id=1 AND detalle=?', bind: [Number(eCat), nuevo] });
+			}
+			if (cambiaSub) {
+				if (eSub === '') {
+					st.push({ sql: 'DELETE FROM mapeo_detalle WHERE perfil_id=1 AND detalle=?', bind: [nuevo] });
+					st.push({ sql: 'UPDATE gasto SET subcategoria_id=NULL WHERE perfil_id=1 AND detalle=?', bind: [nuevo] });
+				} else {
+					st.push({ sql: 'INSERT INTO mapeo_detalle (perfil_id, detalle, subcategoria_id) VALUES (1, ?, ?) ON CONFLICT(perfil_id, detalle) DO UPDATE SET subcategoria_id=excluded.subcategoria_id', bind: [nuevo, Number(eSub)] });
+					st.push({ sql: 'UPDATE gasto SET subcategoria_id=? WHERE perfil_id=1 AND detalle=?', bind: [Number(eSub), nuevo] });
+				}
+			}
+			await queryBatch(st);
+			editRow = null;
 			await cargar();
-			flash('Clasificación actualizada ✅');
+			flash(cambiaCat ? `Listo: ${nG} gasto(s) pasaron de ${detalleCats(d) || '—'} a ${catNombre(Number(eCat))}.` : 'Detalle actualizado ✅', false, cambiaCat ? 8000 : 3000);
+		} catch (e: any) { flashError(e); }
+	}
+
+	// Eliminar un detalle: solo si no tiene gastos ni gastos fijos asociados (misma regla que categorías y subcategorías).
+	async function borrarDetalle(d: any) {
+		if (d.usos > 0) { alert(`No se puede eliminar "${d.detalle}": tiene ${d.usos} gasto(s) asociado(s).`); return; }
+		if (!confirm(`¿Eliminar el detalle "${d.detalle}" del diccionario?`)) return;
+		try {
+			// Re-chequeo contra la base por si cambió desde que se cargó la lista.
+			const g = Number(((await query('SELECT COUNT(*) AS n FROM gasto WHERE perfil_id=1 AND detalle=?', [d.detalle])) as any[])[0]?.n ?? 0);
+			const f = Number(((await query('SELECT COUNT(*) AS n FROM suscripcion WHERE perfil_id=1 AND detalle=?', [d.detalle])) as any[])[0]?.n ?? 0);
+			if (g + f > 0) { await cargar(); alert(`No se puede eliminar "${d.detalle}": tiene ${g + f} gasto(s) asociado(s).`); return; }
+			await query('DELETE FROM mapeo_detalle WHERE perfil_id=1 AND detalle=?', [d.detalle]);
+			await cargar(); flash('Detalle eliminado ✅');
+		} catch (e: any) { flashError(e); }
+	}
+
+	// ----- Fusionar dos detalles (origen se absorbe en destino; gana la categoría y subcategoría del destino) -----
+	function abrirFusion() { fusAbierta = !fusAbierta; fOrigen = ''; fDestino = ''; fConfirm = ''; fPrev = null; }
+	async function calcFusion() {
+		fConfirm = '';
+		if (!fOrigen || !fDestino) { fPrev = null; return; }
+		if (fOrigen === fDestino) { fPrev = { error: 'Elegí dos detalles distintos.' }; return; }
+		const o = dicc.find((x) => x.detalle === fOrigen);
+		const t = dicc.find((x) => x.detalle === fDestino);
+		if (!o || !t) { fPrev = null; return; }
+		if (t.cats.length === 0) { fPrev = { error: `"${fDestino}" no tiene gastos, así que no tiene categoría. Elegí otro destino.` }; return; }
+		if (t.cats.length > 1) { fPrev = { error: `"${fDestino}" está en varias categorías (${detalleCats(t)}). Unificalo primero con Editar.` }; return; }
+		const g = (await query(
+			'SELECT moneda, COUNT(*) AS n, SUM(monto) AS s FROM gasto WHERE perfil_id=1 AND detalle=? GROUP BY moneda', [fOrigen])) as any[];
+		const nS = Number(((await query('SELECT COUNT(*) AS n FROM suscripcion WHERE perfil_id=1 AND detalle=?', [fOrigen])) as any[])[0]?.n ?? 0);
+		const nG = g.reduce((a, r) => a + r.n, 0);
+		const totales = g.filter((r) => r.s > 0).map((r) => `${r.moneda === 'USD' ? 'USD ' : '$'}${fmtMonto(r.s)}`).join(' + ');
+		fPrev = {
+			error: null, nG, nS, totales,
+			origen: `${o.detalle} (${textoCats(o) === 'varias' ? detalleCats(o) : textoCats(o)} › ${subNombre(o.subcategoria_id)})`,
+			destino: `${t.detalle} (${catNombre(t.cats[0])} › ${subNombre(t.subcategoria_id)})`,
+			destCat: t.cats[0], destSub: t.subcategoria_id
+		};
+	}
+	async function fusionar() {
+		if (!fPrev || fPrev.error) return;
+		if (normDet(fConfirm) !== normDet(fDestino)) return;
+		const o = fOrigen, t = fDestino;
+		try {
+			await queryBatch([
+				{ sql: 'UPDATE gasto SET detalle=?, categoria_id=?, subcategoria_id=? WHERE perfil_id=1 AND detalle=?', bind: [t, fPrev.destCat, fPrev.destSub, o] },
+				{ sql: 'UPDATE suscripcion SET detalle=?, categoria_id=? WHERE perfil_id=1 AND detalle=?', bind: [t, fPrev.destCat, o] },
+				{ sql: 'DELETE FROM mapeo_detalle WHERE perfil_id=1 AND detalle=?', bind: [o] }
+			]);
+			const n = fPrev.nG;
+			fusAbierta = false; fOrigen = ''; fDestino = ''; fConfirm = ''; fPrev = null;
+			await cargar();
+			flash(`Fusionado: ${n} gasto(s) de "${o}" pasaron a "${t}".`, false, 8000);
 		} catch (e: any) { flashError(e); }
 	}
 </script>
@@ -369,40 +523,84 @@
 		</button>
 		{#if abierta === 'diccionario'}
 			<div class="acc-body">
-				<p class="sub">Cada detalle y la subcategoría a la que va. Tocá el chip para reclasificar (cambia todo el historial con ese detalle). El filtro por categoría usa tus gastos reales.</p>
+				<p class="sub">Cada detalle con su categoría y subcategoría. Tocá ✏ para renombrarlo o reclasificarlo: el cambio se aplica a todo el historial de ese detalle. El filtro por categoría usa tus gastos reales.</p>
 				<div class="dicc-controls">
 					<select bind:value={filtroCat}>
 						<option value="">Todas (+ huérfanos)</option>
 						{#each categorias as c (c.id)}<option value={String(c.id)}>{c.nombre}</option>{/each}
 					</select>
 					<input placeholder="Buscar detalle…" bind:value={buscador} />
+					<button type="button" class="btn btn-secondary" onclick={abrirFusion}>Fusionar</button>
 				</div>
+				{#if fusAbierta}
+					<div class="fusion">
+						<p class="sub">Los gastos del detalle de origen pasan al destino y toman su categoría y subcategoría. No se puede deshacer.</p>
+						<label>Detalle a fusionar (origen)
+							<select bind:value={fOrigen} onchange={calcFusion}>
+								<option value="">— Elegir —</option>
+								{#each dicc as x (x.detalle)}<option value={x.detalle}>{x.detalle}</option>{/each}
+							</select>
+						</label>
+						<label>Se fusiona en (destino)
+							<select bind:value={fDestino} onchange={calcFusion}>
+								<option value="">— Elegir —</option>
+								{#each dicc as x (x.detalle)}<option value={x.detalle}>{x.detalle}</option>{/each}
+							</select>
+						</label>
+						{#if fPrev?.error}<p class="msg err">{fPrev.error}</p>{/if}
+						{#if fPrev && !fPrev.error}
+							<p class="resumen-fus"><strong>{fPrev.nG}</strong> gasto(s){fPrev.totales ? ' por ' + fPrev.totales : ''} y <strong>{fPrev.nS}</strong> fijo(s) de <em>{fPrev.origen}</em> pasan a <em>{fPrev.destino}</em>.</p>
+							<label>Para confirmar, escribí el nombre del destino: <strong>{fDestino}</strong>
+								<input bind:value={fConfirm} placeholder={fDestino} />
+							</label>
+							<button type="button" class="btn btn-primary" disabled={normDet(fConfirm) !== normDet(fDestino)} onclick={fusionar}>Fusionar</button>
+						{/if}
+						<button type="button" class="btn btn-secondary" onclick={abrirFusion}>Cancelar</button>
+					</div>
+				{/if}
 				<div class="tabla-scroll">
 				<table>
-					<thead><tr><th>Detalle</th><th>Subcategoría</th></tr></thead>
+					<thead><tr><th>Detalle</th><th>Categoría</th><th>Subcategoría</th><th></th></tr></thead>
 					<tbody>
 						{#each diccFiltrado as d (d.detalle)}
-							<tr>
-								<td>{d.detalle}</td>
-								<td>
-									{#if editDetalle === d.detalle}
-										<select class="edit" value={d.subcategoria_id ?? ''}
-											onchange={(e) => { asignarDetalle(d.detalle, e.currentTarget.value); editDetalle = null; }}>
-											<option value="">— Sin asignar —</option>
-											{#each subcategorias as s (s.id)}
-												<option value={String(s.id)}>{s.nombre}</option>
-											{/each}
-										</select>
-										<button aria-label="Cancelar" class="cancp" onclick={() => (editDetalle = null)}>✕</button>
-									{:else}
-										<button class="chip" class:sin={d.subcategoria_id == null} onclick={() => (editDetalle = d.detalle)}>
-											{subNombre(d.subcategoria_id)}
-										</button>
-									{/if}
-								</td>
-							</tr>
+							{#if editRow === d.detalle}
+								<tr class="fila-edit"><td colspan="4">
+									<div class="edit-grid">
+										<label>Detalle<input bind:value={eNombre} /></label>
+										<label>Categoría
+											<select bind:value={eCat} onchange={onCambioCat} disabled={d.cats.length === 0}>
+												<option value="keep">{d.cats.length === 0 ? '— sin gastos —' : d.cats.length === 1 ? `(sin cambios: ${catNombre(d.cats[0])})` : '— elegir una —'}</option>
+												{#each categorias as c (c.id)}<option value={String(c.id)}>{c.nombre}</option>{/each}
+											</select>
+										</label>
+										{#if d.cats.length > 1}<p class="sub">Hoy: {detalleCats(d)}</p>{/if}
+										<label>Subcategoría
+											<select bind:value={eSub}>
+												<option value="keep">(sin cambios: {subNombre(d.subcategoria_id)})</option>
+												<option value="">— Sin asignar —</option>
+												{#each subsOpciones as s (s.id)}<option value={String(s.id)}>{s.nombre}</option>{/each}
+											</select>
+										</label>
+										{#if catRef != null}<label class="chk"><input type="checkbox" bind:checked={eVerTodas} /> Ver todas las subcategorías</label>{/if}
+										<div class="edit-btns">
+											<button type="button" class="btn btn-primary" onclick={() => guardarFila(d)}>Guardar</button>
+											<button type="button" class="btn btn-secondary" onclick={() => (editRow = null)}>Cancelar</button>
+										</div>
+									</div>
+								</td></tr>
+							{:else}
+								<tr>
+									<td>{d.detalle}</td>
+									<td title={d.cats.length > 1 ? detalleCats(d) : ''}>{textoCats(d)}</td>
+									<td>{subNombre(d.subcategoria_id)}</td>
+									<td class="acciones">
+										<button aria-label="Editar detalle" class="lapiz" onclick={() => abrirEdicion(d)} title="Editar">✏</button>
+										<button aria-label="Eliminar detalle" class="del" class:off={d.usos > 0} onclick={() => borrarDetalle(d)} title={d.usos > 0 ? 'Tiene gastos asociados' : 'Eliminar'}>✕</button>
+									</td>
+								</tr>
+							{/if}
 						{:else}
-							<tr><td colspan="2" class="vacio">No hay detalles para este filtro.</td></tr>
+							<tr><td colspan="4" class="vacio">No hay detalles para este filtro.</td></tr>
 						{/each}
 					</tbody>
 				</table>
@@ -448,10 +646,12 @@
 	.dicc-controls { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; }
 	.dicc-controls select { padding: 7px; }
 	.dicc-controls input { padding: 7px; flex: 1; min-width: 160px; }
-	.chip {
-		background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
-		border-radius: 999px; padding: 3px 12px; font-size: 0.82rem; cursor: pointer;
-	}
-	.chip:hover { border-color: var(--accent); }
-	.chip.sin { color: var(--text-dim); border-style: dashed; }
+	.fila-edit td { background: var(--surface-2); padding: 10px; }
+	.edit-grid { display: flex; flex-direction: column; gap: 8px; }
+	.edit-grid label, .fusion label { display: flex; flex-direction: column; gap: 3px; font-size: 0.82rem; color: var(--text-dim); }
+	.edit-grid input, .edit-grid select, .fusion input, .fusion select { padding: 7px; }
+	.edit-grid .chk { flex-direction: row; align-items: center; gap: 6px; }
+	.edit-btns { display: flex; gap: 8px; }
+	.fusion { display: flex; flex-direction: column; gap: 8px; padding: 10px; margin-bottom: 12px; background: var(--surface-2); border-radius: 8px; }
+	.resumen-fus { font-size: 0.88rem; margin: 0; }
 </style>
