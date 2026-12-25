@@ -149,7 +149,41 @@ export async function prepararGastosFilas(filas: Fila[]): Promise<{ diagnostico:
 			ok.push({ fecha, monto, moneda, cat, sub: (f['subcategoria'] ?? '').trim(), detalle, medio, tarjeta, cuotas, mesInicio });
 	});
 
+	// Regla: un detalle pertenece a UNA categoría. Se valida contra lo ya guardado
+	// (detalle_categoria) y entre las filas del propio archivo.
+	if (!errores.length) {
+		const dc = (await query(
+			`SELECT dc.detalle, c.nombre FROM detalle_categoria dc JOIN categoria c ON c.id = dc.categoria_id WHERE dc.perfil_id=1`
+		)) as any[];
+		const guardada = new Map<string, string>(dc.map((r): [string, string] => [String(r.detalle).toLowerCase(), r.nombre]));
+		const enArchivo = new Map<string, string>();
+		filas.forEach((f, i) => {
+			const det = (f['detalle'] ?? '').trim();
+			const cat = (f['categoria'] ?? '').trim();
+			if (!det || !cat) return;
+			const k = det.toLowerCase();
+			const dueña = guardada.get(k);
+			if (dueña && dueña.toLowerCase() !== cat.toLowerCase()) {
+				errores.push(`Línea ${i + 2}: el detalle "${det}" pertenece a la categoría "${dueña}", no a "${cat}". Corregí la categoría o usá otro detalle.`);
+				return;
+			}
+			const previa = enArchivo.get(k);
+			if (previa !== undefined && previa.toLowerCase() !== cat.toLowerCase()) {
+				errores.push(`Línea ${i + 2}: el detalle "${det}" aparece también en la categoría "${previa}". Un detalle va en una sola categoría.`);
+				return;
+			}
+			enArchivo.set(k, previa ?? cat);
+		});
+	}
+
 	if (errores.length) return { diagnostico: diagnosticoErrorValidacion('Gastos', errores), nuevos: [] };
+
+	// Sin distinguir mayúsculas: si el detalle ya existe en el diccionario, se usa su
+	// escritura guardada (evita crear "netflix" al lado de "Netflix").
+	const conocidos = (await query(
+		`SELECT detalle FROM detalle_categoria WHERE perfil_id=1 UNION SELECT detalle FROM mapeo_detalle WHERE perfil_id=1`)) as any[];
+	const canonDet = new Map<string, string>(conocidos.map((r): [string, string] => [String(r.detalle).toLowerCase(), r.detalle]));
+	for (const f of ok) f.detalle = canonDet.get(f.detalle.toLowerCase()) ?? f.detalle;
 
 	// Anti-duplicados: omite filas idénticas a gastos YA cargados en la base
 	// (misma fecha + monto + detalle). No compara entre filas del archivo:
@@ -198,6 +232,7 @@ export async function confirmarGastosFilas(nuevos: FilaOKGastos[], duplicadas: n
 	for (const f of nuevos) {
 		const scid = f.sub ? subs[f.sub.toLowerCase()] : null;
 		if (scid) stmts.push({ sql: 'INSERT OR IGNORE INTO mapeo_detalle (perfil_id, detalle, subcategoria_id) VALUES (1, ?, ?)', bind: [f.detalle, scid] });
+		stmts.push({ sql: 'INSERT OR IGNORE INTO detalle_categoria (perfil_id, detalle, categoria_id) VALUES (1, ?, ?)', bind: [f.detalle, cats[f.cat.toLowerCase()]] });
 		if (f.medio === 'debito') {
 			stmts.push({
 				sql: "INSERT INTO gasto (perfil_id,fecha,monto,moneda,categoria_id,detalle,subcategoria_id,medio,cuotas) VALUES (1,?,?,?,?,?,?,'debito',1)",

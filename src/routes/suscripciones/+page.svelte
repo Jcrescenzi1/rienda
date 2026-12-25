@@ -53,6 +53,8 @@
 	let fMontoOriginal = $state<number | null>(null);
 	let fMoneda = $state('ARS');
 	let fCatId = $state<number | null>(null);
+	// Categoría a la que ya pertenece el detalle (detalle_categoria): bloquea el selector.
+	let fCatBloq = $state<number | null>(null);
 	let fSubcatId = $state('');
 	let fTarjetaId = $state<number | null>(null);
 	let fDiaEsperado = $state(''); // '' = sin especificar -> NULL
@@ -198,6 +200,7 @@
 		fMoneda = 'ARS';
 		fCatId = null;   // arranca vacío: la categoría se elige a mano (obligatoria)
 		fSubcatId = '';
+		fCatBloq = null;
 		fTarjetaId = null;
 		fDiaEsperado = '';
 	}
@@ -206,8 +209,11 @@
 	// La categoría YA NO se autosugiere del historial: se elige siempre a mano.
 	async function onDetalleChange() {
 		const d = fDetalle.trim();
-		if (!d) return;
-		const mp = (await query('SELECT subcategoria_id FROM mapeo_detalle WHERE perfil_id=1 AND detalle=?', [d])) as any[];
+		if (!d) { fCatBloq = null; return; }
+		const dc = (await query('SELECT categoria_id FROM detalle_categoria WHERE perfil_id=1 AND detalle=? COLLATE NOCASE', [d])) as any[];
+		if (d !== fDetalle.trim()) return;
+		if (dc.length) { fCatBloq = dc[0].categoria_id; fCatId = dc[0].categoria_id; } else fCatBloq = null;
+		const mp = (await query('SELECT subcategoria_id FROM mapeo_detalle WHERE perfil_id=1 AND detalle=? COLLATE NOCASE', [d])) as any[];
 		if (mp.length) fSubcatId = String(mp[0].subcategoria_id);
 	}
 
@@ -222,6 +228,8 @@
 		fSubcatId = s.scid != null ? String(s.scid) : '';
 		fTarjetaId = s.tarjeta_id;
 		fDiaEsperado = s.dia_esperado != null ? String(s.dia_esperado) : '';
+		fCatBloq = null;
+		void onDetalleChange();
 		toast.limpiar();
 		formAbierto = true;
 		window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -233,9 +241,21 @@
 		if (!fNombre.trim()) return toast.error('Falta el nombre');
 		if (!Number.isFinite(m) || m <= 0) return toast.error('Monto inválido');
 		if (!fCatId) return toast.error('Elegí categoría');
-		const detalle = (fDetalle.trim() || fNombre.trim());
+		let detalle = (fDetalle.trim() || fNombre.trim());
 		const dia = fDiaEsperado ? Number(fDiaEsperado) : null;
 		try {
+			// Sin distinguir mayúsculas: si el detalle ya existe, se usa su escritura guardada.
+			const canon = (await query(
+				`SELECT detalle FROM detalle_categoria WHERE perfil_id=1 AND detalle=? COLLATE NOCASE
+				 UNION SELECT detalle FROM mapeo_detalle WHERE perfil_id=1 AND detalle=? COLLATE NOCASE LIMIT 1`, [detalle, detalle])) as any[];
+			if (canon.length) detalle = canon[0].detalle;
+			// Regla: un detalle pertenece a UNA categoría (se revalida al guardar).
+			const dcv = (await query('SELECT categoria_id FROM detalle_categoria WHERE perfil_id=1 AND detalle=?', [detalle])) as any[];
+			if (dcv.length && dcv[0].categoria_id !== fCatId) {
+				const nom = categorias.find((c: any) => c.id === dcv[0].categoria_id)?.nombre ?? '?';
+				return toast.error(`"${detalle}" pertenece a ${nom}. Para usarlo en otra categoría, usá otro detalle.`);
+			}
+			if (!dcv.length) await query('INSERT OR IGNORE INTO detalle_categoria (perfil_id, detalle, categoria_id) VALUES (1, ?, ?)', [detalle, fCatId]);
 			if (editId) {
 				await query('UPDATE suscripcion SET nombre=?, detalle=?, monto=?, moneda=?, categoria_id=?, tarjeta_id=?, dia_esperado=? WHERE id=? AND perfil_id=1',
 					[fNombre.trim(), detalle, m, fMoneda, fCatId, fTarjetaId, dia, editId]);
@@ -329,7 +349,8 @@
 	<label>Detalle (como aparece en el gasto)<input bind:value={fDetalle} onblur={onDetalleChange} placeholder="Ej: Netflix" /></label>
 	<label>Monto{editando ? ' (lo que dice la factura)' : ''}<input type="text" inputmode="decimal" use:soloNum bind:value={fMonto} placeholder="0,00" /></label>
 	<label>Moneda<select bind:value={fMoneda}><option>ARS</option><option>USD</option></select></label>
-	<label>Categoría<select bind:value={fCatId}><option value={null}>— elegí una —</option>{#each categorias as c (c.id)}<option value={c.id}>{c.nombre}</option>{/each}</select></label>
+	<label>Categoría<select bind:value={fCatId} disabled={fCatBloq !== null}><option value={null}>— elegí una —</option>{#each categorias as c (c.id)}<option value={c.id}>{c.nombre}</option>{/each}</select></label>
+	{#if fCatBloq !== null}<p class="form-nota">Este detalle pertenece a {categorias.find((c) => c.id === fCatBloq)?.nombre}. Para usarlo en otra categoría, usá otro detalle.</p>{/if}
 	<label>Subcategoría<select bind:value={fSubcatId}>
 		<option value="">— sin asignar —</option>
 		{#each subcategorias as s (s.id)}<option value={String(s.id)}>{s.nombre}</option>{/each}

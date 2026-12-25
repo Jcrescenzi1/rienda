@@ -32,6 +32,9 @@
 
     let subcatDerivada = $state<string | null>(null);
     let detalleNuevo = $state(false);
+    // Categoría a la que pertenece el detalle escrito (detalle_categoria). Si existe, el
+    // campo Categoría queda bloqueado: un detalle pertenece a una sola categoría.
+    let catBloqueada = $state<number | null>(null);
     let modoSubcat = $state<'existente' | 'nueva'>('existente');
     let subcatSelId = $state<number | null>(null);
     let subcatNuevaNombre = $state('');
@@ -123,16 +126,25 @@
     // de tipear (1 consulta en vez de 1 por tecla) y descarta respuestas viejas.
     $effect(() => {
         const d = detalle.trim();
-        if (!d) { subcatDerivada = null; detalleNuevo = false; return; }
+        if (!d) { subcatDerivada = null; detalleNuevo = false; catBloqueada = null; return; }
         const timer = setTimeout(async () => {
-            const r = (await query('SELECT s.nombre FROM mapeo_detalle m JOIN subcategoria s ON s.id=m.subcategoria_id WHERE m.perfil_id=1 AND m.detalle=?', [d])) as any[];
+            const r = (await query('SELECT s.nombre FROM mapeo_detalle m JOIN subcategoria s ON s.id=m.subcategoria_id WHERE m.perfil_id=1 AND m.detalle=? COLLATE NOCASE', [d])) as any[];
             if (d !== detalle.trim()) return; // el usuario siguió tipeando: respuesta vieja
             if (r.length) { subcatDerivada = r[0].nombre; detalleNuevo = false; }
             else { subcatDerivada = null; detalleNuevo = true; }
-            // Categoría sugerida: la del último gasto con ese mismo detalle (editable).
-            // No pisa nada al editar un gasto existente; con detalle nuevo no toca nada.
+            // Categoría del detalle (bloqueada si ya tiene una asignada).
+            const dc = (await query('SELECT categoria_id FROM detalle_categoria WHERE perfil_id=1 AND detalle=? COLLATE NOCASE', [d])) as any[];
+            if (d !== detalle.trim()) return;
+            if (dc.length && categorias.some((c: any) => c.id === dc[0].categoria_id)) {
+                catBloqueada = dc[0].categoria_id;
+                categoriaId = dc[0].categoria_id;
+                return;
+            }
+            catBloqueada = null;
+            // Sin categoría asignada (detalle nuevo o repartido en varias): sugiere la del
+            // último gasto con ese detalle (editable). No pisa nada al editar.
             if (!editandoId) {
-                const g = (await query('SELECT categoria_id FROM gasto WHERE perfil_id=1 AND detalle=? ORDER BY fecha DESC, id DESC LIMIT 1', [d])) as any[];
+                const g = (await query('SELECT categoria_id FROM gasto WHERE perfil_id=1 AND detalle=? COLLATE NOCASE ORDER BY fecha DESC, id DESC LIMIT 1', [d])) as any[];
                 if (d !== detalle.trim()) return;
                 if (g.length && categorias.some((c: any) => c.id === g[0].categoria_id)) categoriaId = g[0].categoria_id;
             }
@@ -164,7 +176,7 @@
         // La fecha NO se resetea: si cargaste o editaste un gasto, la próxima
         // carga arranca con esa misma fecha. Al abrir la página, arranca en hoy.
         mesInicio = mesSiguiente(fecha);
-        moneda = 'ARS'; categoriaId = null;
+        moneda = 'ARS'; categoriaId = null; catBloqueada = null;
     }
 
     function editar(g: any) {
@@ -206,8 +218,20 @@
             if (!cuotas || cuotas < 1) return toast.error('Cuotas inválidas');
             if (!mesInicio) return toast.error('Falta el mes de inicio de pago');
         }
-        const dTrim = detalle.trim();
+        let dTrim = detalle.trim();
         try {
+            // Sin distinguir mayúsculas: si el detalle ya existe, se usa su escritura guardada.
+            const canon = (await query(
+                `SELECT detalle FROM detalle_categoria WHERE perfil_id=1 AND detalle=? COLLATE NOCASE
+                 UNION SELECT detalle FROM mapeo_detalle WHERE perfil_id=1 AND detalle=? COLLATE NOCASE LIMIT 1`, [dTrim, dTrim])) as any[];
+            if (canon.length) dTrim = canon[0].detalle;
+            // Regla: un detalle pertenece a UNA categoría. Se revalida al guardar por si
+            // la búsqueda del formulario no llegó a correr.
+            const dcv = (await query('SELECT categoria_id FROM detalle_categoria WHERE perfil_id=1 AND detalle=?', [dTrim])) as any[];
+            if (dcv.length && dcv[0].categoria_id !== categoriaId) {
+                const nom = categorias.find((c: any) => c.id === dcv[0].categoria_id)?.nombre ?? '?';
+                return toast.error(`"${dTrim}" pertenece a ${nom}. Para usarlo en otra categoría, creá otro detalle.`);
+            }
             if (detalleNuevo) {
                 let subId: number | null = null;
                 if (modoSubcat === 'nueva' && subcatNuevaNombre.trim()) {
@@ -220,6 +244,8 @@
                 }
                 if (subId) await query('INSERT OR IGNORE INTO mapeo_detalle (perfil_id, detalle, subcategoria_id) VALUES (1, ?, ?)', [dTrim, subId]);
             }
+
+            if (!dcv.length) await query('INSERT OR IGNORE INTO detalle_categoria (perfil_id, detalle, categoria_id) VALUES (1, ?, ?)', [dTrim, categoriaId]);
 
             if (editandoId) {
                 if (medio === 'debito') {
@@ -319,11 +345,14 @@
         {/if}
     {/if}
     <label>Categoría
-        <select bind:value={categoriaId}>
+        <select bind:value={categoriaId} disabled={catBloqueada !== null}>
             <option value={null} disabled>Elegir…</option>
             {#each categorias as c (c.id)}<option value={c.id}>{c.nombre}</option>{/each}
         </select>
     </label>
+    {#if catBloqueada !== null}
+        <p class="hint">Este detalle pertenece a {categorias.find((c: any) => c.id === catBloqueada)?.nombre}. Para usarlo en otra categoría, creá otro detalle.</p>
+    {/if}
     <div class="medio">
         <button type="button" class:activo={medio === 'debito'} onclick={() => (medio = 'debito')}>Débito</button>
         <button type="button" class:activo={medio === 'credito'} onclick={() => (medio = 'credito')}>Crédito</button>
