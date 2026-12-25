@@ -272,16 +272,30 @@
 				'SELECT categoria_id, moneda, COUNT(*) AS n, SUM(monto) AS s FROM gasto WHERE perfil_id=1 AND detalle=? GROUP BY categoria_id, moneda', [viejo])) as any[];
 			const nG = g.reduce((t, r) => t + r.n, 0);
 			const nS = Number(((await query('SELECT COUNT(*) AS n FROM suscripcion WHERE perfil_id=1 AND detalle=?', [viejo])) as any[])[0]?.n ?? 0);
+			// Solo se mueve lo que NO está ya en la categoría destino.
+			const tgt = cambiaCat ? Number(eCat) : -1;
+			const gMove = g.filter((r) => r.categoria_id !== tgt);
+			const nMove = gMove.reduce((t, r) => t + r.n, 0);
+			const nMoveS = cambiaCat
+				? Number(((await query('SELECT COUNT(*) AS n FROM suscripcion WHERE perfil_id=1 AND detalle=? AND categoria_id<>?', [viejo, tgt])) as any[])[0]?.n ?? 0)
+				: 0;
+			const muevoCat = cambiaCat && nMove + nMoveS > 0;
+			const origenes = d.cats.filter((c: number) => c !== tgt).map((c: number) => `${catNombre(c)} (${d.catsN?.[c] ?? 0})`).join(', ');
+			if (cambiaCat && !muevoCat && !renombra && !cambiaSub) {
+				editRow = null;
+				flash(`Todos los gastos de "${viejo}" ya están en ${catNombre(tgt)}.`);
+				return;
+			}
 			const totales = ['ARS', 'USD'].map((m) => {
-				const t = g.filter((r) => r.moneda === m).reduce((a, r) => a + r.s, 0);
+				const t = gMove.filter((r) => r.moneda === m).reduce((a, r) => a + r.s, 0);
 				return t > 0 ? `${m === 'USD' ? 'USD ' : '$'}${fmtMonto(t)}` : '';
 			}).filter(Boolean).join(' + ');
 
 			const lineas: string[] = [];
 			if (renombra) lineas.push(`Renombrar "${viejo}" a "${nuevo}": ${nG} gasto(s) y ${nS} gasto(s) fijo(s).`);
-			if (cambiaCat) {
-				lineas.push(`Categoría: ${detalleCats(d) || '—'} → ${catNombre(Number(eCat))}.`);
-				lineas.push(`Se mueven ${nG} gasto(s)${totales ? ' por ' + totales : ''} y ${nS} fijo(s) en todo el historial.`);
+			if (muevoCat) {
+				lineas.push(`Categoría → ${catNombre(tgt)}: se mueven ${nMove} de ${nG} gasto(s)${totales ? ' por ' + totales : ''} y ${nMoveS} fijo(s).`);
+				lineas.push(`Salen de: ${origenes}.`);
 			}
 			if (cambiaSub) lineas.push(`Subcategoría: ${subNombre(d.subcategoria_id)} → ${eSub === '' ? 'sin asignar' : subNombre(Number(eSub))}.`);
 			lineas.push('', '¿Confirmás?');
@@ -293,9 +307,9 @@
 				st.push({ sql: 'UPDATE suscripcion SET detalle=? WHERE perfil_id=1 AND detalle=?', bind: [nuevo, viejo] });
 				st.push({ sql: 'UPDATE mapeo_detalle SET detalle=? WHERE perfil_id=1 AND detalle=?', bind: [nuevo, viejo] });
 			}
-			if (cambiaCat) {
-				st.push({ sql: 'UPDATE gasto SET categoria_id=? WHERE perfil_id=1 AND detalle=?', bind: [Number(eCat), nuevo] });
-				st.push({ sql: 'UPDATE suscripcion SET categoria_id=? WHERE perfil_id=1 AND detalle=?', bind: [Number(eCat), nuevo] });
+			if (muevoCat) {
+				st.push({ sql: 'UPDATE gasto SET categoria_id=? WHERE perfil_id=1 AND detalle=? AND categoria_id<>?', bind: [tgt, nuevo, tgt] });
+				st.push({ sql: 'UPDATE suscripcion SET categoria_id=? WHERE perfil_id=1 AND detalle=? AND categoria_id<>?', bind: [tgt, nuevo, tgt] });
 			}
 			if (cambiaSub) {
 				if (eSub === '') {
@@ -309,7 +323,7 @@
 			await queryBatch(st);
 			editRow = null;
 			await cargar();
-			flash(cambiaCat ? `Listo: ${nG} gasto(s) pasaron de ${detalleCats(d) || '—'} a ${catNombre(Number(eCat))}.` : 'Detalle actualizado ✅', false, cambiaCat ? 8000 : 3000);
+			flash(muevoCat ? `Listo: ${nMove} gasto(s) pasaron de ${origenes} a ${catNombre(tgt)}.` : 'Detalle actualizado ✅', false, muevoCat ? 8000 : 3000);
 		} catch (e: any) { flashError(e); }
 	}
 
@@ -591,7 +605,7 @@
 							{:else}
 								<tr>
 									<td>{d.detalle}</td>
-									<td title={d.cats.length > 1 ? detalleCats(d) : ''}>{textoCats(d)}</td>
+									<td title={d.cats.length > 1 ? detalleCats(d) : ''}>{#if d.cats.length > 1}<span class="varias">varias ⚠</span>{:else}{textoCats(d)}{/if}</td>
 									<td>{subNombre(d.subcategoria_id)}</td>
 									<td class="acciones">
 										<button aria-label="Editar detalle" class="lapiz" onclick={() => abrirEdicion(d)} title="Editar">✏</button>
@@ -646,6 +660,7 @@
 	.dicc-controls { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; }
 	.dicc-controls select { padding: 7px; }
 	.dicc-controls input { padding: 7px; flex: 1; min-width: 160px; }
+	.varias { color: var(--warn); border: 1px dashed var(--warn); border-radius: 999px; padding: 2px 10px; font-size: 0.82rem; font-weight: 600; white-space: nowrap; }
 	.fila-edit td { background: var(--surface-2); padding: 10px; }
 	.edit-grid { display: flex; flex-direction: column; gap: 8px; }
 	.edit-grid label, .fusion label { display: flex; flex-direction: column; gap: 3px; font-size: 0.82rem; color: var(--text-dim); }
