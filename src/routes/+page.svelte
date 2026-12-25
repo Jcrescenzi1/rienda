@@ -542,6 +542,14 @@
     // cuánto te pases para arriba). Cortes definidos con Julián: <50% de la
     // meta = rojo, 50-90% = amarillo (intentaste, te quedaste corto), >=90% =
     // verde. Sin ingreso regular cargado, no hay meta calculable -> 'none'.
+    // Semáforo de los meses anteriores (columnas N-2 y N-1): mismas reglas que el mes
+    // seleccionado, contra el presupuesto/meta VIGENTE (el presupuesto es un único valor
+    // 'default', no hay histórico por mes). Mes en cero = sin color (no hay dato que juzgar).
+    function claseHist(real: number, presup: number, esAhorro: boolean): string {
+        if (!real) return 'none';
+        return esAhorro ? claseAhorro(real) : claseEstado(desvio(real, presup));
+    }
+
     function claseAhorro(real: number): string {
         if (ingresosRegularesMes <= 0) return 'none';
         if (metaAhorroMonto <= 0) return 'none';
@@ -702,11 +710,11 @@
                         </button>
                     </td>
                     {#if g.esAhorro}
-                        <td class="num">{pesoMil(g.sub.n2)}</td><td class="num">{pesoMil(g.sub.n1)}</td>
+                        <td class="num hist {claseHist(g.sub.n2, 0, true)}">{pesoMil(g.sub.n2)}</td><td class="num hist {claseHist(g.sub.n1, 0, true)}">{pesoMil(g.sub.n1)}</td>
                         <td class="num">{metaAhorroMonto > 0 ? pesoMil(metaAhorroMonto) : '—'}</td>
                         <td class="num real {claseAhorro(g.sub.real)}" title={tituloAhorro(g.sub.real)}>{pesoMil(g.sub.real)}</td>
                     {:else}
-                        <td class="num">{pesoMil(g.sub.n2)}</td><td class="num">{pesoMil(g.sub.n1)}</td>
+                        <td class="num hist {claseHist(g.sub.n2, g.sub.presup, false)}">{pesoMil(g.sub.n2)}</td><td class="num hist {claseHist(g.sub.n1, g.sub.presup, false)}">{pesoMil(g.sub.n1)}</td>
                         <td class="num">{pesoMil(g.sub.presup)}</td>
                         <td class="num real {claseEstado(est)}" title={est}>{pesoMil(g.sub.real)}</td>
                     {/if}
@@ -723,8 +731,8 @@
                                     {f.nombre}
                                 {/if}
                             </td>
-                            <td class="num">{pesoMil(f.n2)}</td>
-                            <td class="num">{pesoMil(f.n1)}</td>
+                            <td class="num hist {claseHist(f.n2, f.presup, f.esAhorro)}">{pesoMil(f.n2)}</td>
+                            <td class="num hist {claseHist(f.n1, f.presup, f.esAhorro)}">{pesoMil(f.n1)}</td>
                             <td class="num">
                                 {#if f.scid == null}
                                     —
@@ -853,6 +861,9 @@
     td.real.warn { color: var(--warn); }
     td.real.bad { color: var(--neg); }
     td.real.none { color: inherit; font-weight: 400; }
+    td.hist.ok { color: var(--pos); }
+    td.hist.warn { color: var(--warn); }
+    td.hist.bad { color: var(--neg); }
     tfoot td { border-top: 2px solid var(--border); font-weight: 600; }
     .accesos { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 4px 0 14px; }
     /* Halo que respira sobre "Cargar ingreso" hasta el primer ingreso (se apaga
