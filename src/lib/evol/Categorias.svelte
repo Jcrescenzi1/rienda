@@ -26,8 +26,6 @@
 	let cargando = $state(true);
 	let gastos = $state<Gasto[]>([]);
 	let subcategorias = $state<{ id: number; nombre: string }[]>([]);
-	// Ingresos regulares (misma def que Brief 1): base del corte a "Otros" en Visual 1.
-	let ingresosReg = $state<{ periodo: string; fecha: string; monto: number; moneda: string }[]>([]);
 	let dolarSerie = $state<DolarSerie>([]);
 	let ipc = $state<IPC>({ indice: {}, ultimoPeriodo: null, factorAHoy: () => 1 });
 	let asignar = $state<(fecha: string) => string | null>(() => null);
@@ -39,7 +37,7 @@
 	let modoLocal = $state<ModoMoneda>('real');
 
 	onMount(async () => {
-		const [, cortes, ds, ic, g, sub, ir] = await Promise.all([
+		const [, cortes, ds, ic, g, sub] = await Promise.all([
 			(async () => {})(),
 			(async () => { modoPeriodo = await cargarModo(); return modoPeriodo === 'sueldo' ? await cargarCortes() : []; })(),
 			cargarDolarSerie(),
@@ -52,17 +50,12 @@
 				 LEFT JOIN mapeo_detalle m ON m.perfil_id = g.perfil_id AND m.detalle = g.detalle
 				 WHERE g.perfil_id = 1 ORDER BY g.fecha`
 			),
-			query('SELECT id, nombre FROM subcategoria WHERE perfil_id=1'),
-			query(
-				`SELECT periodo, fecha, monto, moneda FROM ingreso
-				 WHERE perfil_id=1 AND tipo='Sueldo'
-				   AND categoria IN ('Ingreso Principal','Ingresos Secundarios') AND periodo IS NOT NULL`
-			)
+			query('SELECT id, nombre FROM subcategoria WHERE perfil_id=1')
 		]);
 		asignar = crearAsignador(modoPeriodo, cortes as any);
 		cortePeriodos = (cortes as any[]).map((c) => c.periodo);
 		dolarSerie = ds; ipc = ic;
-		gastos = g as any[]; subcategorias = sub as any[]; ingresosReg = ir as any[];
+		gastos = g as any[]; subcategorias = sub as any[];
 		cargando = false;
 	});
 
@@ -120,43 +113,23 @@
 		return { catByPeriod, subByPeriod, catSubByPeriod, totalByPeriod };
 	});
 
-	// Ingreso regular por período (en el modo elegido) para el corte a "Otros".
-	let ingRegPeriodo = $derived.by(() => {
-		const acc = new Map<string, number>();
-		for (const r of ingresosReg) {
-			const v = convertir(r.monto, r.moneda, r.fecha, modoLocal, dolarSerie, ipc);
-			if (v == null) continue;
-			acc.set(r.periodo, (acc.get(r.periodo) ?? 0) + v);
-		}
-		return acc;
-	});
-
 	// ===== Visual 1: barras agrupadas por categoría (% del gasto de su período) =====
+	// Muestra los últimos 3 períodos CERRADOS: el período en curso (el último con gasto)
+	// se excluye porque un mes recién empezado o a mitad distorsiona la comparación.
+	// Todas las categorías con gasto en esos períodos, ordenadas por su peso acumulado.
 	let v1 = $derived.by(() => {
-		const ps = periodosBase.slice(-3); // ascendente [n-2, n-1, n]
+		const ps = periodosBase.slice(-4, -1); // ascendente [n-3, n-2, n-1], sin el actual
 		if (!ps.length) return null;
-		const cur = ps[ps.length - 1];
 		const { catByPeriod, totalByPeriod } = agg;
-		const curMap = catByPeriod.get(cur) ?? new Map<number, number>();
-		const allCats = new Set<number>();
-		for (const p of ps) { const m = catByPeriod.get(p); if (m) for (const k of m.keys()) allCats.add(k); }
-		const ranked = [...allCats].sort((a, b) => (curMap.get(b) ?? 0) - (curMap.get(a) ?? 0));
-		const ingReg = ingRegPeriodo.get(cur) ?? 0;
-		const top8 = new Set(ranked.slice(0, 8));
-		// ≥10% del ingreso regular del mes actual → siempre individual (además del top 8).
-		const shown = ranked.filter((id) => top8.has(id) || (ingReg > 0 && (curMap.get(id) ?? 0) >= 0.10 * ingReg));
-		const shownSet = new Set(shown);
-		const rows = shown.map((id) => ({
+		const acum = new Map<number, number>();
+		for (const p of ps) { const m = catByPeriod.get(p); if (m) for (const [k, v] of m) acum.set(k, (acum.get(k) ?? 0) + v); }
+		const ranked = [...acum.keys()].sort((a, b) => (acum.get(b) ?? 0) - (acum.get(a) ?? 0));
+		const rows = ranked.map((id) => ({
 			catId: id,
 			nombre: catName.get(id) ?? '?',
 			barras: ps.map((p) => { const t = totalByPeriod.get(p) ?? 0; const v = catByPeriod.get(p)?.get(id) ?? 0; return t > 0 ? (v / t) * 100 : 0; })
 		}));
-		const otros = ps.map((p) => {
-			const t = totalByPeriod.get(p) ?? 0; if (t <= 0) return 0;
-			let s = 0; const m = catByPeriod.get(p); if (m) for (const [k, v] of m) if (!shownSet.has(k)) s += v;
-			return (s / t) * 100;
-		});
-		return { periodos: ps, rows, otros: otros.some((x) => x > 0.05) ? otros : null };
+		return { periodos: ps, rows };
 	});
 
 	// Despliegue in-place de la Visual 1: categoría expandida (una a la vez, patrón
@@ -287,22 +260,12 @@
 					</div>
 				{/if}
 			{/each}
-			{#if v1.otros}
-				<div class="v1-row otros">
-					<span class="v1-cat">Otros</span>
-					<div class="v1-bars">
-						{#each v1.otros as b, i}
-							<div class="v1-bar-wrap"><div class="v1-bar" style="width:{Math.max(b, 0)}%; background:{BAR[i]}; opacity:0.55"></div><span class="v1-pct">{pct(b)}</span></div>
-						{/each}
-					</div>
-				</div>
-			{/if}
 		</div>
 	{:else}
-		<p class="nota">No hay gastos en los últimos períodos.</p>
+		<p class="nota">No hay períodos cerrados con gasto para mostrar.</p>
 	{/if}
 	<NotaVisual objetivo="Cómo se reparte tu gasto entre categorías">
-		{#snippet muestra()}El % que cada categoría representó del gasto total de cada período, ordenadas por su peso en el mes actual.{/snippet}
+		{#snippet muestra()}El % que cada categoría representó del gasto total de cada período, ordenadas por su peso acumulado en esos períodos. El período en curso no se muestra, para no comparar contra un mes incompleto.{/snippet}
 		{#snippet leer()}Son porcentajes, no montos: una categoría puede subir de % simplemente porque bajó el gasto total, sin que hayas gastado más en ella.{/snippet}
 		{#snippet usar()}Detectar qué está ocupando más lugar en tu gasto; tocá una categoría para abrir sus subcategorías y ver de dónde viene.{/snippet}
 	</NotaVisual>
@@ -366,7 +329,6 @@
 	.v1-click:hover .v1-cat { color: var(--accent); }
 	.v1-caret { color: var(--text-dim); font-size: 0.7rem; margin-right: 5px; display: inline-block; width: 10px; }
 	.v1-cat { font-size: 0.85rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.v1-row.otros .v1-cat { color: var(--text-dim); font-weight: 400; }
 	.v1-bars { display: flex; flex-direction: column; gap: 3px; }
 	.v1-bar-wrap { display: flex; align-items: center; gap: 6px; }
 	.v1-bar { height: 10px; border-radius: 3px; min-width: 1px; transition: width 0.4s ease; }
