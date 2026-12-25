@@ -94,6 +94,15 @@
 			"SELECT detalle, categoria_id, COUNT(*) AS n FROM gasto WHERE perfil_id=1 AND detalle IS NOT NULL AND detalle <> '' GROUP BY detalle, categoria_id"
 		)) as any[];
 		const mp = (await query('SELECT detalle, subcategoria_id FROM mapeo_detalle WHERE perfil_id=1')) as any[];
+		// Subcategoría PROPIA de los gastos (Excel / gastos fijos la guardan en el gasto y gana sobre el diccionario).
+		const sg = (await query(
+			"SELECT detalle, subcategoria_id, COUNT(*) AS n FROM gasto WHERE perfil_id=1 AND detalle IS NOT NULL AND detalle <> '' AND subcategoria_id IS NOT NULL GROUP BY detalle, subcategoria_id"
+		)) as any[];
+		const subsGasto = new Map<string, Record<number, number>>();
+		for (const r of sg) {
+			if (!subsGasto.has(r.detalle)) subsGasto.set(r.detalle, {});
+			subsGasto.get(r.detalle)![r.subcategoria_id] = r.n;
+		}
 		const susN = new Map<string, number>(
 			((await query("SELECT detalle, COUNT(*) AS n FROM suscripcion WHERE perfil_id=1 AND detalle IS NOT NULL GROUP BY detalle")) as any[]).map((r): [string, number] => [r.detalle, r.n])
 		);
@@ -110,7 +119,10 @@
 		dicc = [...by.values()]
 			.map((d) => ({
 				detalle: d.detalle, subcategoria_id: d.subcategoria_id, cats: [...d.cats], catsN: d.catsN,
-				usos: Object.values(d.catsN).reduce((t, n) => t + n, 0) + (susN.get(d.detalle) ?? 0)
+				usos: Object.values(d.catsN).reduce((t, n) => t + n, 0) + (susN.get(d.detalle) ?? 0),
+				subsGasto: subsGasto.get(d.detalle) ?? {},
+				// "varias": algún gasto trae una subcategoría distinta a la del diccionario
+				subVarias: Object.keys(subsGasto.get(d.detalle) ?? {}).some((k) => Number(k) !== d.subcategoria_id)
 			}))
 			.sort((a, b) => a.detalle.localeCompare(b.detalle, 'es', { sensitivity: 'base' }));
 
@@ -227,6 +239,11 @@
 	}
 	function detalleCats(d: any): string {
 		return d.cats.map((c: number) => `${catNombre(c)} (${d.catsN?.[c] ?? 0})`).join(', ');
+	}
+
+	function detalleSubs(d: any): string {
+		const partes = Object.entries(d.subsGasto ?? {}).map(([k, n]) => `${subNombre(Number(k))} (${n})`);
+		return `Diccionario: ${subNombre(d.subcategoria_id)}. Gastos con subcategoría propia: ${partes.join(', ')}.`;
 	}
 
 	async function cargarSubsUsadas(cid: number | null) {
@@ -590,11 +607,12 @@
 										{#if d.cats.length > 1}<p class="sub">Hoy: {detalleCats(d)}</p>{/if}
 										<label>Subcategoría
 											<select bind:value={eSub}>
-												<option value="keep">(sin cambios: {subNombre(d.subcategoria_id)})</option>
+												<option value="keep">{d.subVarias ? '— elegir una —' : `(sin cambios: ${subNombre(d.subcategoria_id)})`}</option>
 												<option value="">— Sin asignar —</option>
 												{#each subsOpciones as s (s.id)}<option value={String(s.id)}>{s.nombre}</option>{/each}
 											</select>
 										</label>
+										{#if d.subVarias}<p class="sub">{detalleSubs(d)}</p>{/if}
 										{#if catRef != null}<label class="chk"><input type="checkbox" bind:checked={eVerTodas} /> Ver todas las subcategorías</label>{/if}
 										<div class="edit-btns">
 											<button type="button" class="btn btn-primary" onclick={() => guardarFila(d)}>Guardar</button>
@@ -606,7 +624,7 @@
 								<tr>
 									<td>{d.detalle}</td>
 									<td title={d.cats.length > 1 ? detalleCats(d) : ''}>{#if d.cats.length > 1}<span class="varias">varias ⚠</span>{:else}{textoCats(d)}{/if}</td>
-									<td>{subNombre(d.subcategoria_id)}</td>
+									<td title={d.subVarias ? detalleSubs(d) : ''}>{#if d.subVarias}<span class="varias">varias ⚠</span>{:else}{subNombre(d.subcategoria_id)}{/if}</td>
 									<td class="acciones">
 										<button aria-label="Editar detalle" class="lapiz" onclick={() => abrirEdicion(d)} title="Editar">✏</button>
 										<button aria-label="Eliminar detalle" class="del" class:off={d.usos > 0} onclick={() => borrarDetalle(d)} title={d.usos > 0 ? 'Tiene gastos asociados' : 'Eliminar'}>✕</button>
