@@ -1,12 +1,13 @@
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import { SCHEMA } from './schema';
 import { SEED_MACRO } from './seed_macro';
+import { SQL_RELLENAR_DETALLE_CATEGORIA } from './detalle_categoria_sql';
 
 let db: any = null;
 
 // ===== Clasificación de tablas por módulo (para registrar última edición) =====
 const TABLAS_FINANZAS = new Set([
-	'gasto', 'ingreso', 'categoria', 'subcategoria', 'mapeo_detalle',
+	'gasto', 'ingreso', 'categoria', 'subcategoria', 'mapeo_detalle', 'detalle_categoria',
 	'tarjeta', 'suscripcion', 'suscripcion_registro', 'presupuesto', 'reserva_credito'
 ]);
 const TABLAS_INVERSIONES = new Set([
@@ -158,6 +159,9 @@ async function init() {
 	if (!prcols.some((c: any) => c.name === 'auto')) {
 		db.exec('ALTER TABLE presupuesto ADD COLUMN auto INTEGER NOT NULL DEFAULT 0');
 	}
+
+	// detalle -> categoría: relleno idempotente desde los gastos / gastos fijos ya cargados.
+	for (const q of SQL_RELLENAR_DETALLE_CATEGORIA) db.exec(q);
 
 	// Migración: renombrar categorías de ingreso (Salario→Ingreso Principal),
 	// ampliar el CHECK para 'Ingresos Secundarios' y RELAJAR el CHECK compuesto

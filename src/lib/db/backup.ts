@@ -7,6 +7,7 @@ import { hoyISO } from '../format';
 import { setMeta } from './meta';
 import { ErrorValidacion } from '../errores';
 import { marcarFotosPendientesDesde } from '../cartera';
+import { SQL_RELLENAR_DETALLE_CATEGORIA } from './detalle_categoria_sql';
 
 // Tablas ordenadas de "padres" a "hijas" (segun foreign keys).
 // meta va al final: no tiene dependencias.
@@ -15,6 +16,7 @@ const TABLAS = [
 	'categoria',
 	'subcategoria',
 	'mapeo_detalle',
+	'detalle_categoria',
 	'tarjeta',
 	'cuenta_inversion',
 	'activo',
@@ -203,6 +205,9 @@ export async function importarDatos(fileOrBackup: File | any): Promise<void> {
 			}
 		}
 		if (primera) await marcarFotosPendientesDesde(primera);
+
+		// Un backup viejo no trae detalle_categoria: se vuelve a rellenar desde los gastos.
+		await queryBatch(SQL_RELLENAR_DETALLE_CATEGORIA.map((sql) => ({ sql })));
 	} catch (e) {
 		console.error('[backup] no se pudo completar el post-proceso de la restauración:', e);
 	}

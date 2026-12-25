@@ -35,6 +35,16 @@ CREATE TABLE IF NOT EXISTS mapeo_detalle (
   UNIQUE (perfil_id, detalle)
 );
 
+-- detalle -> categoría (un detalle pertenece a UNA categoría). Aparte de mapeo_detalle
+-- porque ahí la subcategoría es obligatoria y hay detalles sin subcategoría.
+CREATE TABLE IF NOT EXISTS detalle_categoria (
+  id           INTEGER PRIMARY KEY,
+  perfil_id    INTEGER NOT NULL REFERENCES perfil(id),
+  detalle      TEXT NOT NULL,
+  categoria_id INTEGER NOT NULL REFERENCES categoria(id),
+  UNIQUE (perfil_id, detalle)
+);
+
 CREATE TABLE IF NOT EXISTS tarjeta (
   id          INTEGER PRIMARY KEY,
   perfil_id   INTEGER NOT NULL REFERENCES perfil(id),

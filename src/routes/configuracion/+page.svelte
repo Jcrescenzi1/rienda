@@ -69,7 +69,8 @@
 		categorias = (await query(`
 			SELECT c.id, c.nombre, c.es_ahorro,
 				(SELECT COUNT(*) FROM gasto g WHERE g.categoria_id = c.id)
-				+ (SELECT COUNT(*) FROM suscripcion s WHERE s.categoria_id = c.id) AS usos
+				+ (SELECT COUNT(*) FROM suscripcion s WHERE s.categoria_id = c.id)
+				+ (SELECT COUNT(*) FROM detalle_categoria dc WHERE dc.categoria_id = c.id) AS usos
 			FROM categoria c WHERE c.perfil_id=1 ORDER BY c.nombre
 		`)) as any[];
 
@@ -106,19 +107,28 @@
 		const susN = new Map<string, number>(
 			((await query("SELECT detalle, COUNT(*) AS n FROM suscripcion WHERE perfil_id=1 AND detalle IS NOT NULL GROUP BY detalle")) as any[]).map((r): [string, number] => [r.detalle, r.n])
 		);
-		const by = new Map<string, { detalle: string; subcategoria_id: number | null; cats: Set<number>; catsN: Record<number, number> }>();
+		const by = new Map<string, { detalle: string; subcategoria_id: number | null; cats: Set<number>; catsN: Record<number, number>; catLink: number | null }>();
 		for (const r of dg) {
-			if (!by.has(r.detalle)) by.set(r.detalle, { detalle: r.detalle, subcategoria_id: null, cats: new Set(), catsN: {} });
+			if (!by.has(r.detalle)) by.set(r.detalle, { detalle: r.detalle, subcategoria_id: null, cats: new Set(), catsN: {}, catLink: null });
 			by.get(r.detalle)!.cats.add(r.categoria_id);
 			by.get(r.detalle)!.catsN[r.categoria_id] = r.n;
 		}
 		for (const r of mp) {
-			if (!by.has(r.detalle)) by.set(r.detalle, { detalle: r.detalle, subcategoria_id: null, cats: new Set(), catsN: {} });
+			if (!by.has(r.detalle)) by.set(r.detalle, { detalle: r.detalle, subcategoria_id: null, cats: new Set(), catsN: {}, catLink: null });
 			by.get(r.detalle)!.subcategoria_id = r.subcategoria_id;
+		}
+		// Categoría guardada del detalle (detalle_categoria). Si el detalle no tiene gastos,
+		// es la única fuente de su categoría.
+		const lk = (await query('SELECT detalle, categoria_id FROM detalle_categoria WHERE perfil_id=1')) as any[];
+		for (const r of lk) {
+			if (!by.has(r.detalle)) by.set(r.detalle, { detalle: r.detalle, subcategoria_id: null, cats: new Set(), catsN: {}, catLink: null });
+			const e = by.get(r.detalle)!;
+			e.catLink = r.categoria_id;
+			if (e.cats.size === 0) e.cats.add(r.categoria_id);
 		}
 		dicc = [...by.values()]
 			.map((d) => ({
-				detalle: d.detalle, subcategoria_id: d.subcategoria_id, cats: [...d.cats], catsN: d.catsN,
+				detalle: d.detalle, subcategoria_id: d.subcategoria_id, cats: [...d.cats], catsN: d.catsN, catLink: d.catLink,
 				usos: Object.values(d.catsN).reduce((t, n) => t + n, 0) + (susN.get(d.detalle) ?? 0),
 				subsGasto: subsGasto.get(d.detalle) ?? {},
 				// "varias": algún gasto trae una subcategoría distinta a la del diccionario
@@ -279,6 +289,7 @@
 				const ex = (await query(
 					`SELECT detalle FROM gasto WHERE perfil_id=1 AND detalle IS NOT NULL
 					 UNION SELECT detalle FROM mapeo_detalle WHERE perfil_id=1
+					 UNION SELECT detalle FROM detalle_categoria WHERE perfil_id=1
 					 UNION SELECT detalle FROM suscripcion WHERE perfil_id=1 AND detalle IS NOT NULL`)) as any[];
 				if (ex.some((r) => r.detalle !== viejo && normDet(r.detalle) === normDet(nuevo))) {
 					flash(`"${nuevo}" ya existe. Elegí otro nombre (para unirlos usá Fusionar).`, true);
@@ -297,10 +308,12 @@
 				? Number(((await query('SELECT COUNT(*) AS n FROM suscripcion WHERE perfil_id=1 AND detalle=? AND categoria_id<>?', [viejo, tgt])) as any[])[0]?.n ?? 0)
 				: 0;
 			const muevoCat = cambiaCat && nMove + nMoveS > 0;
+			// Cambia la categoría guardada del detalle aunque no haya gastos que mover.
+			const catEfectiva = cambiaCat && (muevoCat || tgt !== d.catLink);
 			const origenes = d.cats.filter((c: number) => c !== tgt).map((c: number) => `${catNombre(c)} (${d.catsN?.[c] ?? 0})`).join(', ');
-			if (cambiaCat && !muevoCat && !renombra && !cambiaSub) {
+			if (cambiaCat && !catEfectiva && !renombra && !cambiaSub) {
 				editRow = null;
-				flash(`Todos los gastos de "${viejo}" ya están en ${catNombre(tgt)}.`);
+				flash(`"${viejo}" ya está en ${catNombre(tgt)}.`);
 				return;
 			}
 			const totales = ['ARS', 'USD'].map((m) => {
@@ -313,6 +326,8 @@
 			if (muevoCat) {
 				lineas.push(`Categoría → ${catNombre(tgt)}: se mueven ${nMove} de ${nG} gasto(s)${totales ? ' por ' + totales : ''} y ${nMoveS} fijo(s).`);
 				lineas.push(`Salen de: ${origenes}.`);
+			} else if (catEfectiva) {
+				lineas.push(`Categoría del detalle → ${catNombre(tgt)} (no hay gastos para mover).`);
 			}
 			if (cambiaSub) lineas.push(`Subcategoría: ${subNombre(d.subcategoria_id)} → ${eSub === '' ? 'sin asignar' : subNombre(Number(eSub))}.`);
 			lineas.push('', '¿Confirmás?');
@@ -323,10 +338,14 @@
 				st.push({ sql: 'UPDATE gasto SET detalle=? WHERE perfil_id=1 AND detalle=?', bind: [nuevo, viejo] });
 				st.push({ sql: 'UPDATE suscripcion SET detalle=? WHERE perfil_id=1 AND detalle=?', bind: [nuevo, viejo] });
 				st.push({ sql: 'UPDATE mapeo_detalle SET detalle=? WHERE perfil_id=1 AND detalle=?', bind: [nuevo, viejo] });
+				st.push({ sql: 'UPDATE detalle_categoria SET detalle=? WHERE perfil_id=1 AND detalle=?', bind: [nuevo, viejo] });
 			}
-			if (muevoCat) {
-				st.push({ sql: 'UPDATE gasto SET categoria_id=? WHERE perfil_id=1 AND detalle=? AND categoria_id<>?', bind: [tgt, nuevo, tgt] });
-				st.push({ sql: 'UPDATE suscripcion SET categoria_id=? WHERE perfil_id=1 AND detalle=? AND categoria_id<>?', bind: [tgt, nuevo, tgt] });
+			if (catEfectiva) {
+				if (muevoCat) {
+					st.push({ sql: 'UPDATE gasto SET categoria_id=? WHERE perfil_id=1 AND detalle=? AND categoria_id<>?', bind: [tgt, nuevo, tgt] });
+					st.push({ sql: 'UPDATE suscripcion SET categoria_id=? WHERE perfil_id=1 AND detalle=? AND categoria_id<>?', bind: [tgt, nuevo, tgt] });
+				}
+				st.push({ sql: 'INSERT INTO detalle_categoria (perfil_id, detalle, categoria_id) VALUES (1, ?, ?) ON CONFLICT(perfil_id, detalle) DO UPDATE SET categoria_id=excluded.categoria_id', bind: [nuevo, tgt] });
 			}
 			if (cambiaSub) {
 				if (eSub === '') {
@@ -353,7 +372,10 @@
 			const g = Number(((await query('SELECT COUNT(*) AS n FROM gasto WHERE perfil_id=1 AND detalle=?', [d.detalle])) as any[])[0]?.n ?? 0);
 			const f = Number(((await query('SELECT COUNT(*) AS n FROM suscripcion WHERE perfil_id=1 AND detalle=?', [d.detalle])) as any[])[0]?.n ?? 0);
 			if (g + f > 0) { await cargar(); alert(`No se puede eliminar "${d.detalle}": tiene ${g + f} gasto(s) asociado(s).`); return; }
-			await query('DELETE FROM mapeo_detalle WHERE perfil_id=1 AND detalle=?', [d.detalle]);
+			await queryBatch([
+				{ sql: 'DELETE FROM mapeo_detalle WHERE perfil_id=1 AND detalle=?', bind: [d.detalle] },
+				{ sql: 'DELETE FROM detalle_categoria WHERE perfil_id=1 AND detalle=?', bind: [d.detalle] }
+			]);
 			await cargar(); flash('Detalle eliminado ✅');
 		} catch (e: any) { flashError(e); }
 	}
@@ -389,7 +411,9 @@
 			await queryBatch([
 				{ sql: 'UPDATE gasto SET detalle=?, categoria_id=?, subcategoria_id=? WHERE perfil_id=1 AND detalle=?', bind: [t, fPrev.destCat, fPrev.destSub, o] },
 				{ sql: 'UPDATE suscripcion SET detalle=?, categoria_id=? WHERE perfil_id=1 AND detalle=?', bind: [t, fPrev.destCat, o] },
-				{ sql: 'DELETE FROM mapeo_detalle WHERE perfil_id=1 AND detalle=?', bind: [o] }
+				{ sql: 'DELETE FROM mapeo_detalle WHERE perfil_id=1 AND detalle=?', bind: [o] },
+				{ sql: 'DELETE FROM detalle_categoria WHERE perfil_id=1 AND detalle=?', bind: [o] },
+				{ sql: 'INSERT INTO detalle_categoria (perfil_id, detalle, categoria_id) VALUES (1, ?, ?) ON CONFLICT(perfil_id, detalle) DO UPDATE SET categoria_id=excluded.categoria_id', bind: [t, fPrev.destCat] }
 			]);
 			const n = fPrev.nG;
 			fusAbierta = false; fOrigen = ''; fDestino = ''; fConfirm = ''; fPrev = null;
@@ -599,8 +623,8 @@
 									<div class="edit-grid">
 										<label>Detalle<input bind:value={eNombre} /></label>
 										<label>Categoría
-											<select bind:value={eCat} onchange={onCambioCat} disabled={d.cats.length === 0}>
-												<option value="keep">{d.cats.length === 0 ? '— sin gastos —' : d.cats.length === 1 ? `(sin cambios: ${catNombre(d.cats[0])})` : '— elegir una —'}</option>
+											<select bind:value={eCat} onchange={onCambioCat}>
+												<option value="keep">{d.cats.length === 0 ? '— sin categoría —' : d.cats.length === 1 ? `(sin cambios: ${catNombre(d.cats[0])})` : '— elegir una —'}</option>
 												{#each categorias as c (c.id)}<option value={String(c.id)}>{c.nombre}</option>{/each}
 											</select>
 										</label>
